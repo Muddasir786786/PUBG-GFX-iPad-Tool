@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
     <application
         android:allowBackup="false"
         android:label="PUBG GFX + iPad View"
@@ -12,5 +12,5 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-    </application>
+        <provider\n            android:name="rikka.shizuku.ShizukuProvider"\n            android:authorities="${applicationId}.shizuku"\n            android:enabled="true"\n            android:exported="true"\n            android:multiprocess="false"\n            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL">\n            <meta-data android:name="rikka.shizuku.api_version" android:value="13" />\n        </provider>\n    </application>
 </manifest>
