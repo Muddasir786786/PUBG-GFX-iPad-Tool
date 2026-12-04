@@ -1,5 +1,6 @@
 package com.muddasir.pubggfx
 
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,11 +18,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import rikka.shizuku.Shizuku
 
 private val Bg = Color(0xFF0B1017)
 private val Panel = Color(0xFF151E29)
 private val Accent = Color(0xFF39D98A)
 private val Muted = Color(0xFF9AA8B7)
+private const val REQUEST_CODE = 4107
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -30,11 +36,75 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private data class DisplaySnapshot(val size: String, val density: String)
+
 @Composable
 private fun AppScreen() {
-    var selectedFps by remember { mutableIntStateOf(90) }
-    var selectedTab by remember { mutableStateOf("GFX") }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val activity = context as ComponentActivity
+    val scope = rememberCoroutineScope()
+    var selectedFps by remember { mutableIntStateOf(60) }
+    var selectedTab by remember { mutableStateOf("iPad View") }
     var showNotice by remember { mutableStateOf(true) }
+    var status by remember { mutableStateOf("Shizuku not connected") }
+    var displayInfo by remember { mutableStateOf("Connect Shizuku to read display settings") }
+    var busy by remember { mutableStateOf(false) }
+    var permissionGranted by remember { mutableStateOf(false) }
+
+    fun runShell(command: String): String {
+        check(Shizuku.pingBinder()) { "Shizuku service is not running. Start Shizuku first." }
+        check(Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+            "Shizuku permission is not granted."
+        }
+        val process = Shizuku.newProcess(arrayOf("sh", "-c", command), null, null)
+        val output = process.inputStream.bufferedReader().use { it.readText() }
+        val error = process.errorStream.bufferedReader().use { it.readText() }
+        val exit = process.waitFor()
+        check(exit == 0) { error.ifBlank { output.ifBlank { "Command failed ($exit)" } } }
+        return output.trim()
+    }
+
+    fun execute(label: String, block: suspend () -> String) {
+        if (busy) return
+        scope.launch {
+            busy = true
+            status = label
+            try {
+                val result = withContext(Dispatchers.IO) { block() }
+                status = "$label: successful"
+                if (result.isNotBlank()) displayInfo = result
+            } catch (e: Exception) {
+                status = e.message ?: "Operation failed"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun connectShizuku() {
+        if (!Shizuku.pingBinder()) {
+            status = "Start Shizuku service, then tap Connect again."
+            return
+        }
+        if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+            permissionGranted = true
+            status = "Shizuku connected and permission granted"
+        } else {
+            Shizuku.requestPermission(REQUEST_CODE)
+            status = "Permission request sent to Shizuku"
+        }
+    }
+
+    DisposableEffect(activity) {
+        val listener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+            if (requestCode == REQUEST_CODE) {
+                permissionGranted = grantResult == PackageManager.PERMISSION_GRANTED
+                status = if (permissionGranted) "Shizuku permission granted" else "Shizuku permission denied"
+            }
+        }
+        Shizuku.addRequestPermissionResultListener(listener)
+        onDispose { Shizuku.removeRequestPermissionResultListener(listener) }
+    }
 
     Surface(color = Bg, modifier = Modifier.fillMaxSize()) {
         Column(
@@ -48,7 +118,7 @@ private fun AppScreen() {
                     Text("GFX profiles • Display tools", color = Muted, fontSize = 13.sp)
                 }
                 Box(Modifier.background(Accent.copy(alpha = .14f), RoundedCornerShape(12.dp)).padding(12.dp)) {
-                    Text("v0.1", color = Accent, fontWeight = FontWeight.Bold)
+                    Text("v0.2", color = Accent, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -67,7 +137,7 @@ private fun AppScreen() {
 
             when (selectedTab) {
                 "GFX" -> {
-                    PanelCard("FPS PROFILE", "Select a target profile") {
+                    PanelCard("FPS PROFILE", "Choose a target preference") {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(40, 60, 90, 120).forEach { fps ->
                                 val active = selectedFps == fps
@@ -80,48 +150,89 @@ private fun AppScreen() {
                                 }
                             }
                         }
-                        Text("FPS target selected: $selectedFps", color = Accent, fontWeight = FontWeight.Bold)
-                        Text(
-                            "This is a profile preference only. The app does not unlock unsupported PUBG frame rates or alter game files.",
-                            color = Muted, fontSize = 12.sp
-                        )
+                        Text("Selected target: $selectedFps FPS", color = Accent, fontWeight = FontWeight.Bold)
+                        Text("This is a preference only. The app cannot unlock unsupported PUBG frame rates. Pixel 6a has a 60Hz display.", color = Muted, fontSize = 12.sp)
                     }
-                    PanelCard("GRAPHICS PRESET", "Safe profile controls") {
-                        InfoLine("Graphics quality", "Compatibility check only")
-                        InfoLine("Resolution", "Device display information")
-                        InfoLine("Anti-aliasing / shadows", "Not applied to PUBG")
-                        InfoLine("Restore", "No system changes made")
+                    PanelCard("SAFETY", "What this app will not do") {
+                        Text("No PUBG file edits, game-memory access, code injection, anti-cheat bypass, or account credentials.", color = Muted, fontSize = 13.sp)
                     }
                 }
                 "iPad View" -> {
-                    PanelCard("WIDE DISPLAY GUIDE", "Display compatibility") {
-                        Text(
-                            "Android apps cannot reliably change PUBG's camera FOV or create a genuine iPad perspective. This build only explains display capabilities; it does not modify system density, resolution, or game configuration.",
-                            color = Muted, fontSize = 13.sp
-                        )
-                        InfoLine("Display mode", "Read-only in this version")
-                        InfoLine("Aspect ratio", "Reported by Android")
-                        InfoLine("Restore", "No changes to restore")
+                    PanelCard("ANDROID DISPLAY ENGINE", "Shizuku connection") {
+                        Text(status, color = if (status.contains("successful") || status.contains("granted")) Accent else Muted, fontSize = 12.sp)
+                        Button(onClick = { connectShizuku() }, modifier = Modifier.fillMaxWidth(), enabled = !busy) {
+                            Text("CONNECT SHIZUKU")
+                        }
+                        Button(
+                            onClick = {
+                                execute("Reading display configuration") {
+                                    val size = runShell("wm size")
+                                    val density = runShell("wm density")
+                                    val prefs = context.getSharedPreferences("display_backup", 0)
+                                    if (!prefs.getBoolean("saved", false)) {
+                                        prefs.edit()
+                                            .putString("size", size)
+                                            .putString("density", density)
+                                            .putBoolean("saved", true)
+                                            .apply()
+                                    }
+                                    "Current display\n$size\n$density"
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy
+                        ) { Text("READ & BACK UP ORIGINAL SETTINGS") }
+                    }
+                    PanelCard("iPAD-STYLE RATIO", "Experimental logical display preset") {
+                        Text("The preset changes Android's logical display size system-wide. It does not change PUBG camera FOV. Android or PUBG may add letterboxing, crop content, move UI elements, or reject the ratio.", color = Muted, fontSize = 12.sp)
+                        Button(
+                            onClick = {
+                                execute("Applying experimental 4:3 ratio") {
+                                    val prefs = context.getSharedPreferences("display_backup", 0)
+                                    check(prefs.getBoolean("saved", false)) { "First read and back up your original display settings." }
+                                    runShell("wm size 1440x1920")
+                                    "Applied logical size 1440x1920. Check the whole phone display; use Restore if layout is wrong."
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy
+                        ) { Text("APPLY 4:3 EXPERIMENTAL PRESET") }
+                        Button(
+                            onClick = {
+                                execute("Restoring original display") {
+                                    val prefs = context.getSharedPreferences("display_backup", 0)
+                                    check(prefs.getBoolean("saved", false)) { "No saved display backup found." }
+                                    val size = prefs.getString("size", "") ?: ""
+                                    val density = prefs.getString("density", "") ?: ""
+                                    val sizeOverride = Regex("Override size: (\\d+x\\d+)").find(size)?.groupValues?.get(1)
+                                    val densityOverride = Regex("Override density: (\\d+)").find(density)?.groupValues?.get(1)
+                                    if (sizeOverride == null) runShell("wm size reset") else runShell("wm size $sizeOverride")
+                                    if (densityOverride == null) runShell("wm density reset") else runShell("wm density $densityOverride")
+                                    "Original display settings restored."
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy
+                        ) { Text("RESTORE ORIGINAL DISPLAY") }
+                        Text("If the screen becomes difficult to use, reconnect with Shizuku and use Restore. ADB command fallback: wm size reset && wm density reset", color = Muted, fontSize = 11.sp)
                     }
                 }
                 else -> {
-                    PanelCard("DEVICE INFORMATION", "Basic Android device details") {
-                        InfoLine("Android version", android.os.Build.VERSION.RELEASE ?: "Unknown")
+                    PanelCard("DEVICE INFORMATION", "Android device details") {
+                        InfoLine("Android", android.os.Build.VERSION.RELEASE ?: "Unknown")
                         InfoLine("Device", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
                         InfoLine("SDK", android.os.Build.VERSION.SDK_INT.toString())
-                        InfoLine("Refresh rate", "Not yet measured")
+                        InfoLine("Display refresh", "Detected by Android at runtime")
+                        Text(displayInfo, color = Muted, fontSize = 12.sp)
                     }
                 }
             }
 
+            if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Accent)
             if (showNotice) {
-                PanelCard("ACCOUNT SAFETY", "Important") {
-                    Text(
-                        "No PUBG login, password, OTP, game-memory access, file patching, code injection, or anti-cheat bypass. No FPS or ban-safety guarantee is made. Actual FPS depends on the device and PUBG's own support.",
-                        color = Muted, fontSize = 12.sp
-                    )
-                    Text("GOT IT", color = Accent, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clickable { showNotice = false }.padding(top = 4.dp))
+                PanelCard("IMPORTANT", "Display changes affect the whole phone") {
+                    Text("Use only with your permission. Back up the current size/density first. This experimental ratio is not guaranteed to produce iPad camera FOV or a full-screen, no-black-bars result on every device. No ban-safety guarantee is made.", color = Muted, fontSize = 12.sp)
+                    Text("GOT IT", color = Accent, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { showNotice = false }.padding(top = 4.dp))
                 }
             }
             Text("Unofficial companion utility • Not affiliated with PUBG MOBILE", color = Muted, fontSize = 10.sp)
